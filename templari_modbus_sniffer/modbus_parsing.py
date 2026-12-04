@@ -13,6 +13,28 @@ DEHUMIDIFIER_FRAME_LEN = 19
 # Il pannello scrive anche i registri 11 e 13, che qui non interessano.
 DEHUMIDIFIER_STATE_REGISTER = 10
 
+# --- PLAUSIBILITA' DEI VALORI ---
+# Un frame con CRC corretto non garantisce che i valori siano veri: una room
+# disalimentata, o con la sonda guasta, continua a rispondere ma con i registri
+# a zero. I valori fuori da questi intervalli vengono restituiti come None, che
+# il chiamante pubblica come "unknown" invece che come una misura inventata.
+ROOM_TEMP_RANGE = (-30.0, 70.0)
+ROOM_HUM_RANGE = (0.1, 100.0)      # 0% di umidita' in casa non esiste
+DEW_POINT_RANGE = (-50.0, 70.0)
+SET_POINT_RANGE = (0.0, 50.0)
+WATER_TEMP_RANGE = (-30.0, 110.0)
+DELTA_T_RANGE = (-60.0, 60.0)
+PERCENT_RANGE = (0, 100)
+
+def to_signed16(raw):
+    """I registri Modbus delle temperature sono interi a 16 bit con segno."""
+    return raw - 0x10000 if raw & 0x8000 else raw
+
+def in_range(value, limits):
+    """Restituisce il valore se plausibile, altrimenti None."""
+    low, high = limits
+    return value if low <= value <= high else None
+
 def crc16_modbus(data: bytes) -> int:
     crc = 0xFFFF
     for b in data:
@@ -62,17 +84,31 @@ def parse_modbus_room(data):
         # --- Estrazione payload ---
         payload = second_msg[3:-2]  # skip dati iniziali del secondo messaggio, poi escludi CRC finale
 
-        temp_raw = (payload[0] << 8) | payload[1]
+        temp_raw = to_signed16((payload[0] << 8) | payload[1])
         hum_raw  = (payload[2] << 8) | payload[3]
-        dew_raw  = (payload[4] << 8) | payload[5]
-        set_raw  = (payload[18] << 8) | payload[19]
+        dew_raw  = to_signed16((payload[4] << 8) | payload[5])
+        set_raw  = to_signed16((payload[18] << 8) | payload[19])
         req_raw  = (payload[20] << 8) | payload[21]
 
-        temp = temp_raw / 10.0
-        hum  = hum_raw / 10.0
-        dew  = dew_raw / 10.0
-        set = set_raw / 10.0
+        # Registri tutti a zero: la room risponde ma non ha nessun dato vero
+        # (es. disalimentata), quindi niente di quello che riporta e' affidabile.
+        if not any(payload):
+            return (frame[0], None, None, None, None, None, i + TOTAL_LEN)
+
+        temp = in_range(temp_raw / 10.0, ROOM_TEMP_RANGE)
+        hum  = in_range(hum_raw / 10.0, ROOM_HUM_RANGE)
+        dew  = in_range(dew_raw / 10.0, DEW_POINT_RANGE)
+        set = in_range(set_raw / 10.0, SET_POINT_RANGE)
         req = 1 if req_raw != 0 else 0
+
+        # Temperatura e umidita' entrambe a zero sono la firma della sonda che
+        # non legge: lo zero di temperatura, preso da solo, sarebbe plausibile.
+        if temp_raw == 0 and hum_raw == 0:
+            temp = None
+        # Il punto di rugiada e' calcolato da temperatura e umidita': se una
+        # delle due non e' valida, non lo e' nemmeno lui.
+        if temp is None or hum is None:
+            dew = None
 
         return (frame[0], temp, hum, dew, set, req, i + TOTAL_LEN)
 
@@ -114,10 +150,17 @@ def parse_modbus_floor(data):
         # --- Estrazione payload ---
         payload = second_msg[3:-2]  # skip dati iniziali del secondo messaggio, poi escludi CRC finale
 
-        temp_flow_raw  = (payload[2] << 8) | payload[3]
-        temp_return_raw  = (payload[4] << 8) | payload[5]
-        temp_delta_t_raw  = (payload[6] << 8) | payload[7]
-        perc_circulator  = (payload[8] << 8) | payload[9]
+        # Registri tutti a zero: la scheda risponde ma non ha nessun dato vero.
+        # Va controllato prima dei calcoli: la miscelazione e' invertita, e
+        # uno zero diventerebbe un 100% inventato. Il primo registro si salta
+        # perche' contiene l'id della scheda (e' il frame[12] controllato sopra).
+        if not any(payload[2:]):
+            return (frame[0],) + (None,) * 13 + (i + TOTAL_LEN,)
+
+        temp_flow_raw  = to_signed16((payload[2] << 8) | payload[3])
+        temp_return_raw  = to_signed16((payload[4] << 8) | payload[5])
+        temp_delta_t_raw  = to_signed16((payload[6] << 8) | payload[7])
+        perc_circulator  = in_range((payload[8] << 8) | payload[9], PERCENT_RANGE)
         
         perc_mix_raw  = (payload[18] << 8) | payload[19]
         
@@ -130,12 +173,21 @@ def parse_modbus_floor(data):
         relay_7_raw  = (payload[44] << 8) | payload[45]
         relay_8_raw  = (payload[46] << 8) | payload[47]
 
-        temp_flow = temp_flow_raw / 10.0
-        temp_return  = temp_return_raw / 10.0
-        temp_delta_t  = temp_delta_t_raw / 10.0
-	
-        perc_mix = 100 - perc_mix_raw # e' invertito!
-	
+        temp_flow = in_range(temp_flow_raw / 10.0, WATER_TEMP_RANGE)
+        temp_return  = in_range(temp_return_raw / 10.0, WATER_TEMP_RANGE)
+        temp_delta_t  = in_range(temp_delta_t_raw / 10.0, DELTA_T_RANGE)
+
+        # Mandata e ritorno entrambi a zero: le sonde non stanno leggendo
+        if temp_flow_raw == 0 and temp_return_raw == 0:
+            temp_flow = temp_return = None
+        # Il delta T deriva da mandata e ritorno
+        if temp_flow is None or temp_return is None:
+            temp_delta_t = None
+
+        perc_mix = in_range(perc_mix_raw, PERCENT_RANGE)
+        if perc_mix is not None:
+            perc_mix = 100 - perc_mix # e' invertito!
+
         relay_1 = 1 if relay_1_raw != 0 else 0
         relay_2 = 1 if relay_2_raw != 0 else 0
         relay_3 = 1 if relay_3_raw != 0 else 0

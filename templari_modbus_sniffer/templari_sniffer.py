@@ -186,6 +186,12 @@ def log_raw(data):
 
 def safe_publish(topic, payload):
     ts = datetime.now().isoformat()
+    # Il parser restituisce None per i valori non plausibili. Home Assistant
+    # interpreta il payload "None" come stato "unknown", sia per i sensor che
+    # per i binary_sensor; un payload vuoto invece verrebbe ignorato, lasciando
+    # visibile l'ultimo valore.
+    if payload is None:
+        payload = "None"
     try:
         info = client.publish(topic, payload)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
