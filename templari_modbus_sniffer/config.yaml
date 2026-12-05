@@ -1,6 +1,6 @@
 ---
 name: Templari Modbus Sniffer
-version: 1.1.2
+version: 1.1.3
 slug: templari_modbus_sniffer
 description: "Sniffer Modbus Templari"
 url: https://github.com/wergio/addon-templari-modbus-sniffer
@@ -58,7 +58,6 @@ options:
       relay_6_sensor: true
       relay_7_sensor: true
       relay_8_sensor: true
-  dehumidifier_id: ""
   mqtt_host: "core-mosquitto"
   mqtt_port: 1883
   mqtt_user: ""

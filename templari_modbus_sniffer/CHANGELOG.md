@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3
+
+### Correzioni
+
+- Corretto definitivamente l'errore che impediva l'aggiornamento
+  ("invalid options: expected int") per chi non ha la scheda deumidifica:
+  l'opzione facoltativa `dehumidifier_id`.
+
 ## 1.1.2
 
 ### Correzioni
